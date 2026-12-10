@@ -1,0 +1,42 @@
+
+server:
+  port: 8083
+
+spring:
+  mongodb:
+    host: localhost
+    port: 27017
+    database: fitnessactivity
+
+  data:
+    mongodb:
+      auto-index-creation: true
+
+  rabbitmq:
+    host: localhost
+    port: 5672
+    username: guest
+    password: guest
+
+    listener:
+      simple:
+        acknowledge-mode: auto
+        default-requeue-rejected: false
+        prefetch: 1
+        retry:
+          enabled: false
+
+rabbitmq:
+  exchange:
+    name: fitness.exchange
+
+  queue:
+    name: activity.queue
+
+  routing:
+    key: activity.tracking
+
+gemini:
+  api:
+    url: ${GEMINI_API_URL}
+    key: ${GEMINI_API_KEY}

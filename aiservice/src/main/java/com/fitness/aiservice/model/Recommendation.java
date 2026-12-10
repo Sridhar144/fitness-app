@@ -19,7 +19,7 @@ import org.springframework.data.mongodb.core.index.Indexed;
 public class Recommendation {
     @Id
     private String id;
-    @Indexed(unique = true)
+    @Indexed(name = "activityId_1", unique = true)
     private String activityId;
     private String userId;
     private String activityType;

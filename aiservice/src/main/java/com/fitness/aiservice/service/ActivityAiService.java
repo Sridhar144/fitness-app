@@ -1,92 +1,96 @@
+
 package com.fitness.aiservice.service;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fitness.aiservice.model.Activity;
+import com.fitness.aiservice.model.Recommendation;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fitness.aiservice.model.Recommendation;
+import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 
 @Service
 @Slf4j
 @RequiredArgsConstructor
 public class ActivityAiService {
+
     private final GeminiService geminiService;
 
     private static final ObjectMapper objectMapper =
-            new ObjectMapper().configure(
-                    DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES,
-                    false
-            );
+            new ObjectMapper();
 
-    public Recommendation generateRecommendation(Activity activity){
-        if (activity == null || activity.getId() == null
-                || activity.getId().isBlank()) {
-            throw new IllegalArgumentException(
-                    "Activity and activity ID are required");
-        }
+    public Recommendation generateRecommendation(Activity activity) {
+
         String prompt = createPromptForActivity(activity);
-        String airesponse = geminiService.getAnswer(prompt);
-        log.debug("AI generated response for activity: {}", activity.getId());
 
-        String json = extractJson(airesponse);
+        String aiResponse = geminiService.getAnswer(prompt);
 
-        final Recommendation recommendation;
+        log.info("Received Gemini response for activity: {}",
+                activity.getId());
 
         try {
-            recommendation = objectMapper.readValue(
-                    json, Recommendation.class);
 
-        } catch (JsonProcessingException e) {
+            String json = extractJson(aiResponse);
 
-            log.error("Invalid recommendation JSON for activity: {}",
+            JsonNode root = objectMapper.readTree(json);
+
+            Recommendation recommendation = new Recommendation();
+
+            // Extract overall recommendation.
+            recommendation.setRecommendation(
+                    extractRecommendationText(root));
+
+            // Handle both String arrays and Object arrays.
+            recommendation.setImprovements(
+                    extractList(root.path("improvements")));
+
+            recommendation.setSuggestions(
+                    extractList(root.path("suggestions")));
+
+            recommendation.setSafety(
+                    extractList(root.path("safety")));
+
+            // Attach original activity information.
+            recommendation.setActivityId(activity.getId());
+            recommendation.setUserId(activity.getUserId());
+            recommendation.setActivityType(activity.getType());
+
+            if (recommendation.getRecommendation() == null
+                    || recommendation.getRecommendation().isBlank()) {
+
+                throw new IllegalStateException(
+                        "Recommendation summary is missing");
+            }
+
+            log.info("Recommendation successfully parsed for activity: {}",
+                    activity.getId());
+
+            return recommendation;
+
+        } catch (Exception e) {
+
+            log.error("Failed to parse Gemini recommendation for activity: {}",
                     activity.getId(), e);
 
             throw new IllegalStateException(
                     "Could not parse AI recommendation", e);
         }
-
-        // Attach the activity information to the recommendation.
-        recommendation.setActivityId(activity.getId());
-        recommendation.setUserId(activity.getUserId());
-        recommendation.setActivityType(activity.getType());
-
-        if (recommendation.getRecommendation() == null
-                || recommendation.getRecommendation().isBlank()) {
-            throw new IllegalStateException(
-                    "Generated recommendation is missing");
-        }
-
-        // Avoid null collections in the API response.
-        if (recommendation.getImprovements() == null) {
-            recommendation.setImprovements(List.of());
-        }
-
-        if (recommendation.getSuggestions() == null) {
-            recommendation.setSuggestions(List.of());
-        }
-
-        if (recommendation.getSafety() == null) {
-            recommendation.setSafety(List.of());
-        }
-
-        return recommendation;
     }
 
-    private String extractJson(String generatedText) {
+    private String extractJson(String response) {
 
-        if (generatedText == null || generatedText.isBlank()) {
+        if (response == null || response.isBlank()) {
             throw new IllegalStateException(
-                    "Gemini returned empty recommendation text");
+                    "Gemini returned an empty response");
         }
 
-        String cleaned = generatedText.trim();
+        String cleaned = response.trim();
 
-        // Remove Markdown JSON fences if Gemini includes them.
         if (cleaned.startsWith("```")) {
             cleaned = cleaned.replaceFirst(
                     "^```(?:json)?\\s*", "");
@@ -100,60 +104,143 @@ public class ActivityAiService {
 
         if (firstBrace < 0 || lastBrace < firstBrace) {
             throw new IllegalStateException(
-                    "Gemini response does not contain valid JSON");
+                    "No valid JSON object found in Gemini response");
         }
 
         return cleaned.substring(firstBrace, lastBrace + 1);
     }
 
+    private String extractRecommendationText(JsonNode root) {
+
+        JsonNode recommendation = root.path("recommendation");
+
+        if (recommendation.isTextual()) {
+            return recommendation.asText();
+        }
+
+        // Support the original Gemini prompt's "analysis" structure.
+        JsonNode analysis = root.path("analysis");
+
+        if (analysis.isObject()) {
+            return formatObject(analysis);
+        }
+
+        if (recommendation.isObject()) {
+            return formatObject(recommendation);
+        }
+
+        return null;
+    }
+
+    private List<String> extractList(JsonNode node) {
+
+        List<String> result = new ArrayList<>();
+
+        if (node.isArray()) {
+
+            for (JsonNode item : node) {
+                String value = convertItemToString(item);
+
+                if (value != null && !value.isBlank()) {
+                    result.add(value);
+                }
+            }
+
+        } else if (node.isObject() || node.isTextual()) {
+
+            // Also support a single object or string.
+            String value = convertItemToString(node);
+
+            if (value != null && !value.isBlank()) {
+                result.add(value);
+            }
+        }
+
+        return result;
+    }
+
+    private String convertItemToString(JsonNode item) {
+
+        if (item.isTextual()) {
+            return item.asText();
+        }
+
+        if (item.isObject()) {
+            return formatObject(item);
+        }
+
+        return null;
+    }
+
+    private String formatObject(JsonNode object) {
+
+        List<String> parts = new ArrayList<>();
+
+        Iterator<Map.Entry<String, JsonNode>> fields =
+                object.fields();
+
+        while (fields.hasNext()) {
+
+            Map.Entry<String, JsonNode> field = fields.next();
+
+            JsonNode value = field.getValue();
+
+            if (value == null || value.isNull()
+                    || value.isContainerNode()) {
+                continue;
+            }
+
+            String label = field.getKey()
+                    .replaceAll("([a-z])([A-Z])", "$1 $2");
+
+            label = Character.toUpperCase(label.charAt(0))
+                    + label.substring(1);
+
+            parts.add(label + ": " + value.asText());
+        }
+
+        return String.join(" | ", parts);
+    }
 
     private String createPromptForActivity(Activity activity) {
-        return """ 
-                  Analyze this fitness activity and provide detailed recommendations in the following format
-                  {
-                      "analysis" : {
-                          "overall": "Overall analysis here",
-                          "pace": "Pace analysis here",
-                          "heartRate": "Heart rate analysis here",
-                          "CaloriesBurned": "Calories Burned here"
-                      },
-                      "improvements": [
-                          {
-                              "area": "Area name",
-                              "recommendation": "Detailed Recommendation"
-                          }
-                      ],
-                      "suggestions" : [
-                          {
-                              "workout": "Workout name",
-                              "description": "Detailed workout description"
-                          }
-                      ],
-                      "safety": [
-                          "Safety point 1",
-                          "Safety point 2"
-                      ]
-                  }
-                
-                  Analyze this activity:
-                  Activity Type: %s
-                  Duration: %d minutes
-                  calories Burned: %d
-                  Additional Metrics: %s
-                
-                  Provide practical recommendations focused on
-                performance, improvement, next workouts and safety.
 
-                Do not invent measurements that are not provided.
-                Do not present the output as a medical diagnosis.
+        return """
+                Analyze this fitness activity.
+
+                Return ONLY a valid JSON object with this structure:
+
+                {
+                  "recommendation": "Overall performance analysis",
+                  "improvements": [
+                    "Specific improvement and recommendation"
+                  ],
+                  "suggestions": [
+                    "Suggested next workout"
+                  ],
+                  "safety": [
+                    "Relevant safety guideline"
+                  ]
+                }
+
+                IMPORTANT:
+                - Use strings inside improvements, suggestions and safety.
+                - Do not use nested objects inside these arrays.
+                - Return valid JSON only.
+                - Do not include Markdown code fences.
+                - Do not invent unavailable activity measurements.
+                - Do not provide medical diagnoses.
+
+                Activity Details:
+
+                Activity Type: %s
+                Duration: %d minutes
+                Calories Burned: %d
+                Additional Metrics: %s
                 """.formatted(
                 activity.getType(),
                 activity.getDuration(),
                 activity.getCaloriesBurned(),
                 activity.getAdditionalMetrics()
         );
-
-
     }
-
 }

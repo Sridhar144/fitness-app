@@ -1,0 +1,10 @@
+fitness:
+  platform:
+    name: AI Fitness Microservices
+  config:
+    source: central-config-server
+
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
